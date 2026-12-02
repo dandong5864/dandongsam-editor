@@ -652,3 +652,9 @@ body.aiopen .auto-dlg{width:calc(100vw - var(--aiw,0px) - 8px)!important;justify
 @container (max-width:560px){.aiside{grid-template-columns:minmax(0,1fr)!important}.aiside .aitabs{display:grid;grid-template-columns:1fr 1fr}}
 body.aiopen .askbg{right:calc(var(--aiw,0px) + 8px)}
 body.aiopen #toast{left:calc((100% - var(--aiw,0px) - 8px) / 2)}
+
+/* 왼쪽 칸을 좁혀도 자연스럽게: 도형은 줄 수를 바꿔 다시 놓고, 탭 이름은 한 줄로 */
+#media{container-type:inline-size}
+#ltabs button{white-space:nowrap;min-width:0;font-size:clamp(10px,4.4cqw,12.5px);letter-spacing:-.2px}
+.stknav{width:clamp(64px,28cqw,86px)}
+.chips.shapes{grid-template-columns:repeat(auto-fill,minmax(32px,1fr))}
