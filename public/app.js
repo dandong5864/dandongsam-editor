@@ -212,7 +212,9 @@ function readyOnSpare(mid, st) {
   });
   spareJob = job; return job.p;
 }
-async function seek(t, silent) {
+let seekBusy = 0;   // 다른 곳으로 옮기는 중엔 화면 시계를 옛 영상 자리로 되돌리지 않게 해요 (소리가 앞뒤로 튀며 같은 말이 반복되지 않게)
+async function seek(t, silent) { seekBusy++; try { return await Promise.race([seekIn(t, silent), new Promise((r) => setTimeout(r, 4000))]); } finally { seekBusy--; } }   // 영상이 안 불러져도 4초 뒤엔 풀어요
+async function seekIn(t, silent) {
   const my = ++token;
   layout(); t = clamp(t, 0, S.total); S.t = t;
   { const x = t * S.zoom, l = tlScroll.scrollLeft, w = tlScroll.clientWidth; if (x < 1) tlScroll.scrollLeft = 0; else if (w > 100 && (x < l || x > l + w - 20)) tlScroll.scrollLeft = Math.max(0, x - 60); }   // 재생 위치가 늘 보이게 (처음으로 가면 00:00부터)
@@ -231,7 +233,8 @@ async function seek(t, silent) {
   }
   if (Math.abs(video.currentTime - st) > 0.001) video.currentTime = st;
   video.playbackRate = clamp(c.speed * (playing ? shuttle : 1), 0.0625, 16);
-  cur = c; setGain(c); video.style.display = 'block'; video.style.visibility = 'visible'; softPause(spare); spare.style.visibility = 'hidden'; spare.dataset.for = '';
+  cur = c; setGain(c); video.style.display = 'block'; video.style.visibility = 'visible'; if (playing && !reverse && !c.rev && video.paused) softPlay(video);   // 재생 중에 다른 곳을 누르면 거기서 이어서 재생해요 (예전엔 영상만 멈추고 소리만 같은 자리를 되풀이했어요)
+  softPause(spare); spare.style.visibility = 'hidden'; spare.dataset.for = '';
   updateStage(); syncPip(); if (!silent) updateUI();
 }
 function play() {
@@ -280,7 +283,7 @@ function tick(now) {
     S.t += dtw; if (S.t >= cur.start + dur(cur) - 0.02) advance(cur); else video.currentTime = clamp(cur.out - (S.t - cur.start) * cur.speed, cur.in, Math.max(cur.in, cur.out - 0.001));
     updatePlayhead(); audioTick(); syncPip(); requestAnimationFrame(tick); return;
   }
-  if (!switching && cur) {
+  if (!switching && !seekBusy && cur) {
     const st = video.currentTime;
     if (st >= cur.out - 0.03 || video.ended) advance(cur);
     else { S.t = cur.start + (st - cur.in) / cur.speed; preloadNext(); }
@@ -290,7 +293,7 @@ function tick(now) {
 }
 function audioTick() {
   // 화면 시계(S.t)는 영상을 따라가요. 컷이 바뀌며 영상이 다음 장면을 찾는 동안(seek·버퍼링)엔 시계가 멈추니, 더빙도 잠깐 멈춰 자막과 어긋나지 않게 해요
-  const hold = playing && (switching || (cur && !cur.rev && (video.seeking || video.readyState < 3)));
+  const hold = playing && (switching || seekBusy || (cur && !cur.rev && (video.seeking || video.readyState < 3)));
   for (const a of S.audio) {
     const m = S.media[a.mediaId]; if (!m) continue;
     const en = a.start + (a.out - a.in);
@@ -300,7 +303,9 @@ function audioTick() {
       const want = a.in + (S.t - a.start), d = el.currentTime - want;
       el.volume = tf('a').m ? 0 : clamp(a.vol / 100, 0, 1);
       if (hold || !playing) { softPause(el); continue; }
+      if (el._wait) { if (d > 0.03 && d < 2) continue; el._wait = false; }   // 소리가 앞서 가서 멈춰 둔 거면, 영상이 따라올 때까지 기다려요 (뒤로 되감아 같은 말을 또 하지 않게)
       if (el.paused || el._out) { if (el.paused && Math.abs(d) > 0.03) el.currentTime = want; el.playbackRate = 1; softPlay(el); }
+      else if (d > 0.15 && d < 2 && !el.seeking) { el._wait = true; softPause(el); }   // 영상이 늦으면 소리를 잠깐 멈춰 기다려요
       else if (Math.abs(d) > 0.15 || el.seeking) { if (!el.seeking) el.currentTime = want; el.playbackRate = 1; }   // 많이 어긋나면 바로 맞추고
       else el.playbackRate = Math.abs(d) < 0.02 ? 1 : clamp(1 - d * 2, 0.92, 1.08);                                // 조금 어긋나면 빠르기를 살짝 바꿔 소리 끊김 없이 따라가요
     } else {
