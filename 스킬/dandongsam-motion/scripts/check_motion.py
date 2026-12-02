@@ -7,7 +7,7 @@ for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding='utf-8')
     except Exception: pass
 
-TYPES = {'steps', 'number', 'compare', 'flow', 'quote', 'list'}
+TYPES = {'steps', 'number', 'compare', 'flow', 'quote', 'list', 'input'}
 STYLES = {'howto', 'lineicon', 'newsshorts', 'pptpen', 'cardnews', 'broadcast'}
 PER_MIN = {'low': (1, 2), 'mid': (2, 3), 'high': (4, 5)}
 
@@ -77,12 +77,13 @@ def main():
         its = g.get('items') or []
         if ty in ('steps', 'flow') and not (2 <= len(its) <= 5): err.append(f"{i}: {ty} 는 항목이 2~5개여야 해요 (지금 {len(its)})")
         if ty == 'list' and not (2 <= len(its) <= 6): err.append(f"{i}: list 는 항목이 2~6개여야 해요 (지금 {len(its)})")
+        if ty == 'input' and not (1 <= len(its) <= 4) and not plain(g.get('text')): err.append(f"{i}: input 은 입력한 글(items)이 1~4개여야 해요 (지금 {len(its)})")
         if ty == 'number' and not str(g.get('value') or '').strip(): err.append(f"{i}: number 에 value 가 없어요")
         if ty == 'compare' and not (g.get('left') and g.get('right')): err.append(f"{i}: compare 에 left·right 가 있어야 해요")
         if ty == 'quote' and not plain(g.get('text')): err.append(f"{i}: quote 에 text 가 없어요")
         if len(plain(g.get('title'))) > 20: warn.append(f"{i}: 제목이 길어요 ({len(plain(g.get('title')))}자, 14자 안팎이 좋아요)")
         for q in its:
-            if len(plain(q)) > 22: warn.append(f"{i}: 항목이 길어요: {plain(q)[:22]}…")
+            if len(plain(q)) > (60 if ty == 'input' else 22): warn.append(f"{i}: 항목이 길어요: {plain(q)[:22]}…")
         at = g.get('at')
         if at and (not isinstance(at, list) or any((not isinstance(v, (int, float))) or v < 0 or v > ln for v in at)): warn.append(f"{i}: at 시각은 0~{ln:.1f}초 사이 숫자여야 해요")
         if ty == prev_type and ty != 'html' and where == 'texts': warn.append(f"{i}: 바로 앞과 같은 모양({ty})이에요 (연달아 쓰지 마세요)")
@@ -92,7 +93,7 @@ def main():
         seen[key] = i
     ov = [(a[3], b[3]) for a, b in zip(items, items[1:]) if a[2] == b[2] == 'texts' and b[0] < a[1] - 0.05]
     if ov: err.append(f'모션그래픽끼리 시간이 겹쳐요: {ov}')
-    n_txt = sum(1 for q in items if q[2] == 'texts')
+    n_txt = sum(1 for q in items if q[2] == 'texts' and q[4].get('type') != 'input')   # 입력 카드는 화면에 맞춰 넣는 거라 비중에서 빼요
     if motion and motion.get('mode') == 'only' and any(not isinstance(c.get('mg'), dict) for c in clips): warn.append('mode only 인데 모션그래픽이 아닌 영상 조각이 있어요')
     if motion and motion.get('mode') in ('mix',) and total > 0 and n_txt:
         lo, hi = PER_MIN.get(motion.get('amount') or 'mid', (2, 3)); pm = n_txt / max(total / 60, 0.25)

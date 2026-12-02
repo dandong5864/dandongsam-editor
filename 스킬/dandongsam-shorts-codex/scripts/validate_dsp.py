@@ -108,6 +108,19 @@ def main():
             for c in clips:
                 run = run + 1 if c.get('mediaId') in dur else 0; worst = max(worst, run)
             if worst > 3 and not any(t.get('kind') in ('text', 'zoom', 'shape') for t in texts): warn.append('원본 조각만 이어져 있어요 (해설 글자·확대·도형을 사이사이 넣어 주세요)')
+    # 강의·화면 녹화: 확대와 눌러야 할 곳 표시(손가락·화살표·테두리)를 빠뜨리지 않았는지
+    total = 0.0
+    for c in clips:
+        try: total += float(c['dur']) if isinstance(c.get('mg'), dict) else (float(c.get('out', 0)) - float(c.get('in', 0))) / (float(c.get('speed', 1)) or 1)
+        except Exception: pass
+    nz = sum(1 for t in texts if t.get('kind') == 'zoom'); ns = sum(1 for t in texts if t.get('kind') == 'shape')
+    lect = bool(settings and (settings.get('lecture') or settings.get('genre') == 'lecture'))
+    if lect and total > 20:
+        if nz == 0: err.append('강의·화면 녹화인데 확대(zoom)가 하나도 없어요 → 작은 글씨·버튼·결과를 봐야 하는 곳을 확대해 주세요')
+        elif nz < int(total // 60): warn.append(f'확대가 {nz}개뿐이에요 ({total / 60:.1f}분 영상, 1분에 1개 이상이 기본)')
+        if ns == 0: err.append('강의·화면 녹화인데 눌러야 할 곳 표시(손가락 hand·handclick, 화살표 arrow, 테두리 rect·ellipse)가 하나도 없어요')
+        elif ns < int(total // 60) * 2: warn.append(f'표시 도형이 {ns}개뿐이에요 ({total / 60:.1f}분 영상, 1분에 2개 이상이 기본)')
+    elif total > 30 and nz + ns == 0: warn.append('확대·도형이 하나도 없어요 (화면 녹화 영상이면 확대와 손가락·화살표 표시를 넣어 주세요)')
     stray = [f for f in present if f.lower().endswith(('.mp4', '.mov', '.wav', '.mp3', '.m4a', '.mkv')) and f not in {nfc((m.get('name') if isinstance(m, dict) else m) or '') for m in media.values()}]
     if stray: print('참고: 프로젝트에서 안 쓰는 파일이 폴더에 있어요 →', ', '.join(sorted(stray)[:6]))
     for w in warn: print('△', w)

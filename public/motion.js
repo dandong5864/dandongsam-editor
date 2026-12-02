@@ -1,5 +1,5 @@
 /* ============ 🎬 모션그래픽: 편집기 화면에서 그림을 그려 영상 파일로 만들어요 (무료, 따로 설치할 것 없음) ============
-   - 기본 모양 6가지(순서·숫자·비교·작동 원리·핵심 문장·체크리스트) × 스타일 6가지는 이 파일이 직접 그려요.
+   - 기본 모양 7가지(순서·숫자·비교·작동 원리·핵심 문장·체크리스트·입력 내용) × 스타일 6가지는 이 파일이 직접 그려요.
    - AI가 작업 폴더에 만든 HTML(window.draw(t), window.DUR)도 그릴 수 있어요. 그 HTML은 인터넷·편집기에 손대지 못하게 잠긴 틀 안에서만 돌아요.
    - 그린 그림은 서버(ffmpeg)가 mp4(투명이면 webm 도 함께)로 만들어 '추가 미디어' 줄에 올려요. */
 (function () {
@@ -21,9 +21,10 @@
     flow: { n: '작동 원리', ico: '🔁', tip: '어떻게 돌아가는지 흐름' },
     quote: { n: '핵심 문장', ico: '💬', tip: '꼭 기억할 한 문장 (강조할 말은 [ ] 로 감싸기)' },
     list: { n: '체크리스트', ico: '☑', tip: '챙길 것들을 하나씩 체크' },
+    input: { n: '입력 내용', ico: '⌨', tip: '입력창에 친 글을 가운데 카드에 크게 (한 글자씩 써지고 체크) · 긴 글은 가운데를 ... 로 줄여요' },
   };
   // 대본 성격에 맞춰 스타일을 고를 때(스타일 'auto') 쓰는 기본 짝
-  const AUTO_STYLE = { steps: 'howto', number: 'newsshorts', compare: 'broadcast', flow: 'lineicon', quote: 'lineicon', list: 'cardnews' };
+  const AUTO_STYLE = { steps: 'howto', number: 'newsshorts', compare: 'broadcast', flow: 'lineicon', quote: 'lineicon', list: 'cardnews', input: 'howto' };
 
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const eo = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
@@ -36,13 +37,15 @@
   function normalize(mg) {
     const g = Object.assign({}, mg || {});
     const ty = String(g.type || g.tpl || '').toLowerCase();
-    const alias = { step: 'steps', order: 'steps', '순서': 'steps', num: 'number', count: 'number', '숫자': 'number', vs: 'compare', '비교': 'compare', process: 'flow', how: 'flow', '원리': 'flow', '작동원리': 'flow', text: 'quote', key: 'quote', '핵심문장': 'quote', '핵심': 'quote', check: 'list', checklist: 'list', '체크리스트': 'list' };
+    const alias = { step: 'steps', order: 'steps', '순서': 'steps', num: 'number', count: 'number', '숫자': 'number', vs: 'compare', '비교': 'compare', process: 'flow', how: 'flow', '원리': 'flow', '작동원리': 'flow', text: 'quote', key: 'quote', '핵심문장': 'quote', '핵심': 'quote', check: 'list', checklist: 'list', '체크리스트': 'list', typing: 'input', prompt: 'input', '입력': 'input', '입력내용': 'input', '프롬프트': 'input' };
     g.type = TYPES[ty] ? ty : alias[ty] || (g.left || g.right ? 'compare' : g.value !== undefined ? 'number' : Array.isArray(g.items) && g.items.length ? 'steps' : 'quote');
     let st = String(g.style || '').toLowerCase(); if (!STYLES[st]) st = AUTO_STYLE[g.type]; g.style = st;
     g.title = str(g.title);
     g.items = (Array.isArray(g.items) ? g.items : []).map((it) => (it && typeof it === 'object' ? str(it.text || it.label || it.name) : str(it))).filter(Boolean).slice(0, 6);
     g.at = Array.isArray(g.at) ? g.at.map(Number).filter(Number.isFinite) : null;
     g.text = str(g.text || (g.type === 'quote' ? g.title : '')); if (g.type === 'quote' && g.text === g.title) g.title = '';
+    if (g.type === 'input' && !g.items.length && g.text) g.items = [g.text];
+    if (g.type === 'input') g.items = g.items.map((q) => q.replace(/\s*(\.{3,}|…+|⋯+)\s*/g, ' … ').trim());   // 중간을 줄인 곳(...)은 … 하나로
     g.value = str(g.value); g.label = str(g.label); g.from = g.from === undefined ? null : str(g.from);
     const side = (v) => (v && typeof v === 'object' ? { label: str(v.label || v.title || v.name), text: str(v.text || v.desc), value: str(v.value) } : { label: str(v), text: '', value: '' });
     g.left = side(g.left); g.right = side(g.right); g.win = g.win === 'left' || g.win === 'right' ? g.win : null;
@@ -107,7 +110,7 @@
     // 항목이 나오는 시각: AI가 at(초) 를 주면 그 시각에, 없으면 앞쪽에 고르게 펼쳐요
     const t0 = g.title ? 0.45 * tempo : 0.2, span = clamp(Math.min(dur * 0.6, n * 1.3 * tempo), 0.5, Math.max(0.6, dur - t0 - 1.2));
     const at = (i) => (g.at && Number.isFinite(g.at[i]) ? clamp(g.at[i], 0, dur - 0.3) : t0 + (n > 1 ? span * i / (n - 1) : 0.1));
-    ({ steps, number, compare, flow, quote, list })[g.type](c, g, S, box, t, dur, at, tempo);
+    ({ steps, number, compare, flow, quote, list, input })[g.type](c, g, S, box, t, dur, at, tempo);
     c.restore();
     if (!g.clear) { const fi = 1 - eo(ph(t, 0, 0.45)), fo = ph(t, dur - 0.4, 0.4); const a = Math.max(fi, fo); if (a > 0) { c.save(); c.globalAlpha = a; c.fillStyle = S.bg; c.fillRect(0, 0, W, H); c.restore(); } }
     else if (outA < 1) { /* 투명 모드는 위에서 같이 흐려졌어요 */ }
@@ -283,6 +286,42 @@
       f.lines.forEach((l, j) => rich(c, l, tx, y + h / 2 + lh * (j - (f.lines.length - 1) / 2), S.fg, S.acc, 'left')); c.restore(); });
     c.restore();
   }
+
+  // 입력 내용: 화면 녹화에서 입력창에 친 글을 가운데 흰 카드에 크게 보여 줘요 (한 글자씩 써지고, 다 쓰면 체크)
+  function input(c, g, S, b, t, dur, at, tempo) {
+    const u = b.u, items = g.items.length ? g.items : ['(입력한 글)'], n = items.length, gap = (b.port ? 30 : 24) * u, w = Math.min(b.CW, (b.port ? b.CW : 1340 * u)), x0 = b.CX - w / 2;
+    const bs0 = 60 * u * b.k, padX = 40 * u, tx0 = x0 + padX + bs0 + 34 * u, tw = x0 + w - padX - tx0;
+    c.save(); c.textBaseline = 'middle'; c.textAlign = 'left';
+    let fs = [], hs = [], tot = 0;   // 다 들어갈 때까지 글자를 줄여요
+    for (let size = 64 * u * b.k; ; size *= 0.92) {
+      fs = items.map((s) => fit(c, s, tw, n > 2 ? 2 : 4, size, 30 * u, BF)); hs = fs.map((f) => Math.max(bs0 + 56 * u, f.lines.length * f.size * 1.3 + 60 * u)); tot = hs.reduce((a, h) => a + h, 0) + gap * (n - 1);
+      if (tot <= b.B - b.T || size < 32 * u) break;
+    }
+    // 글자가 써지는 시각: at 이 있으면 그 시각부터, 없으면 앞 줄을 다 쓴 다음에
+    const cps = 15 / tempo, plainLen = items.map((s) => plain(s).length), cost = items.map((s) => plain(s).length + 5 * (plain(s).split('…').length - 1)), st = [], en = [];   // … 에서는 잠깐 멈춰요
+    let tt = g.title ? 0.55 * tempo : 0.3;
+    for (let i = 0; i < n; i++) { st[i] = g.at && Number.isFinite(g.at[i]) ? clamp(g.at[i], 0, dur - 0.5) : tt; en[i] = st[i] + 0.3 + cost[i] / cps; tt = en[i] + 0.5; }
+    for (let i = 0; i < n; i++) { const lim = Math.min(i < n - 1 ? st[i + 1] - 0.1 : dur - 0.8, dur - 0.8); if (en[i] > lim) en[i] = Math.max(st[i] + 0.35, lim); }
+    let y = b.T + Math.max(0, (b.B - b.T - tot) / 2);
+    items.forEach((s, i) => {
+      const h = hs[i], f = fs[i], p = eo(ph(t, st[i], 0.35 * tempo)); if (p <= 0) { y += h + gap; return; }
+      const yy = y + (1 - p) * 40 * u; c.save(); c.globalAlpha *= p;
+      card(c, S, x0, yy, w, h, false, u, i);
+      const bs = Math.min(bs0, h - 40 * u), bx = x0 + padX, by = yy + (h - bs) / 2;
+      c.strokeStyle = S.dark ? S.sub : hexA(S.fg, 0.4); c.lineWidth = 4 * u; rr(c, bx, by, bs, bs, 10 * u); c.stroke();
+      const typed = clamp((t - st[i] - 0.3) / Math.max(0.05, en[i] - st[i] - 0.3), 0, 1), show = visN(plain(s), cost[i] * typed);
+      const doneAt = en[i] + 0.1; checkMark(c, bx + bs / 2, by + bs / 2, bs * 0.8, ph(t, doneAt, 0.35), S.card === 'flat' ? S.acc : S.acc2 === '#F5F5F2' || S === STYLES.newsshorts ? S.acc : S.acc2, 9 * u);
+      c.font = F(f.size, BF); const lh = f.size * 1.3; let left = show, cx = tx0, cy = yy + h / 2;
+      f.lines.forEach((l, j) => { const ly = yy + h / 2 + lh * (j - (f.lines.length - 1) / 2), cut = sliceVis(l, left); left -= plain(cut).length; if (!plain(cut).length && j > 0) return;
+        let wd = 0; cut.split('…').forEach((seg, k) => { if (k) { c.fillStyle = S.sub; c.fillText('…', tx0 + wd, ly); wd += c.measureText('…').width; } wd += rich(c, seg, tx0 + wd, ly, S.fg, S.acc, 'left'); }); cx = tx0 + wd; cy = ly; });   // … (가운데 줄인 곳)은 흐린 색
+      // 깜빡이는 글자 커서: 쓰는 동안은 계속, 다 쓰고 나면 다음 줄이 시작될 때까지 깜빡여요
+      const nextSt = i < n - 1 ? st[i + 1] : dur; if (t < nextSt && (typed < 1 || Math.floor((t - en[i]) * 2.2) % 2 === 0)) { c.fillStyle = S.acc; c.fillRect(cx + 6 * u, cy - f.size * 0.55, 5 * u, f.size * 1.1); }
+      c.restore(); y += h + gap;
+    });
+    c.restore();
+  }
+  function visN(txt, units) { let k = 0, u = 0; for (const ch of txt) { u += ch === '…' ? 6 : 1; if (u > units + 0.001) break; k++; } return k; }
+  function sliceVis(line, n) { let out = '', k = 0; for (const ch of line) { if (ch === '[' || ch === ']') { out += ch; continue; } if (k >= n) break; out += ch; k++; } return out; }
 
   // ---- AI가 만든 HTML 을 잠긴 틀 안에서 그리기 ----
   // 틀은 인터넷·편집기 서버에 아무 요청도 못 해요(CSP default-src 'none'). 글꼴은 편집기가 파일을 직접 건네줘요.
