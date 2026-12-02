@@ -158,10 +158,33 @@ function initAudio() {
   try {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     gainNode = actx.createGain(); gainNode.connect(actx.destination);
-    [video, spare].forEach((el) => actx.createMediaElementSource(el).connect(gainNode));
+    [video, spare].forEach((el) => { const g = actx.createGain(); actx.createMediaElementSource(el).connect(g); g.connect(gainNode); eGain.set(el, g); });
   } catch (e) { actx = null; }
 }
-const setGain = (c) => { const v = (c.mute || c.rev || tf('v').m) ? 0 : c.vol / 100; if (gainNode) gainNode.gain.value = v; else { video.volume = clamp(v, 0, 1); } };
+const setGain = (c) => { const v = (c.mute || c.rev || tf('v').m) ? 0 : c.vol / 100; if (gainNode) ramp(gainNode, v); else { video.volume = clamp(v, 0, 1); } };
+/* 소리를 갑자기 끊거나 켜면 '툭' 소리가 나요. 아주 짧게 줄였다 키워서 부드럽게 이어요 */
+const FADE = 0.015, eGain = new WeakMap();
+function ramp(g, v) { const t = actx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.linearRampToValueAtTime(v, t + FADE); }
+function gainOf(el) {
+  if (!actx) return null;
+  let g = eGain.get(el);
+  if (!g) { try { g = actx.createGain(); actx.createMediaElementSource(el).connect(g); g.connect(actx.destination); eGain.set(el, g); } catch (e) { return null; } }
+  return g;
+}
+function softPlay(el) {
+  const g = gainOf(el);
+  if (el._out) { clearTimeout(el._stop); el._out = false; }
+  if (!g) { el.play().catch(() => {}); return; }
+  if (el.paused) { g.gain.cancelScheduledValues(actx.currentTime); g.gain.setValueAtTime(0, actx.currentTime); el.play().then(() => { if (!el._out) ramp(g, 1); }).catch(() => {}); }
+  else ramp(g, 1);
+}
+function softPause(el) {
+  if (el.paused || el._out) return;
+  const g = eGain.get(el); if (!g || !actx) { el.pause(); return; }
+  el._out = true; ramp(g, 0);
+  el._stop = setTimeout(() => { el._out = false; el.pause(); }, FADE * 1000 + 15);
+}
+function duck(el) { const g = eGain.get(el); if (!g || !actx || el.paused) return false; ramp(g, 0); return true; }
 const mediaUrl = (id) => '/media/' + id + ((S.media[id] || {}).lite ? '?lite=1' : '');   // 큰 영상은 가벼운 미리보기 사본으로
 
 function ensureSrc(c) {
@@ -201,14 +224,14 @@ async function seek(t, silent) {
     // 다른 영상으로 건너뛸 때: 지금 화면은 그대로 두고, 숨은 칸에서 새 장면을 다 불러온 뒤 바꿔요 (잠깐 까맣게 깜빡이지 않게)
     const ok = await readyOnSpare(c.mediaId, st);
     if (!ok || my !== token) return;
-    const old = video; video = spare; spare = old; old.pause(); old.dataset.for = '';
+    const old = video; video = spare; spare = old; softPause(old); old.dataset.for = '';
   } else {
     await ensureSrc(c);
     if (my !== token) return;
   }
   if (Math.abs(video.currentTime - st) > 0.001) video.currentTime = st;
   video.playbackRate = clamp(c.speed * (playing ? shuttle : 1), 0.0625, 16);
-  cur = c; setGain(c); video.style.display = 'block'; video.style.visibility = 'visible'; spare.pause(); spare.style.visibility = 'hidden'; spare.dataset.for = '';
+  cur = c; setGain(c); video.style.display = 'block'; video.style.visibility = 'visible'; softPause(spare); spare.style.visibility = 'hidden'; spare.dataset.for = '';
   updateStage(); syncPip(); if (!silent) updateUI();
 }
 function play() {
@@ -219,12 +242,12 @@ function play() {
 }
 function startPlay() {
   if (!cur) return;
-  playing = true; video.playbackRate = clamp(cur.speed * shuttle, 0.0625, 16); if (!cur.rev) video.play().catch(() => {});
+  playing = true; video.playbackRate = clamp(cur.speed * shuttle, 0.0625, 16); if (!cur.rev) softPlay(video);
   lastTick = performance.now(); requestAnimationFrame(tick); updatePlayBtn();
 }
 function pause() {
-  playing = false; reverse = 0; shuttle = 1; video.pause();
-  Object.values(aEls).forEach((a) => a.pause());
+  playing = false; reverse = 0; shuttle = 1; softPause(video);
+  Object.values(aEls).forEach((a) => softPause(a));
   syncPip(); updatePlayBtn();
 }
 function toggle() { playing ? pause() : play(); }
@@ -237,10 +260,11 @@ async function advance(c) {
   } else if (!nx.rev && !c.rev && spare.dataset.for === clipKey(nx) && spare.readyState >= 2 && !spare.seeking) {
     const old = video; video = spare; spare = old; video.playbackRate = clamp(nx.speed * shuttle, 0.0625, 16);
     cur = nx; setGain(nx); video.style.display = 'block'; updateStage(); video.style.visibility = 'visible';
-    video.play().catch(() => {}); old.pause(); old.style.visibility = 'hidden'; old.dataset.for = '';
+    softPlay(video); softPause(old); old.style.visibility = 'hidden'; old.dataset.for = '';
   } else {
+    if (duck(video)) await new Promise((r) => setTimeout(r, FADE * 1000 + 5));   // 같은 영상 안에서 건너뛸 때도 소리를 먼저 살짝 줄여요
     await seek(nx.start, true);
-    if (playing && !nx.rev) video.play().catch(() => {});
+    if (playing && !nx.rev) softPlay(video);
   }
   switching = false;
 }
@@ -275,15 +299,15 @@ function audioTick() {
       if (!el) { el = aEls[a.id] = new Audio(mediaUrl(a.mediaId)); el.preload = 'auto'; }
       const want = a.in + (S.t - a.start), d = el.currentTime - want;
       el.volume = tf('a').m ? 0 : clamp(a.vol / 100, 0, 1);
-      if (hold || !playing) { if (!el.paused) el.pause(); continue; }
-      if (el.paused) { if (Math.abs(d) > 0.03) el.currentTime = want; el.playbackRate = 1; el.play().catch(() => {}); }
+      if (hold || !playing) { softPause(el); continue; }
+      if (el.paused || el._out) { if (el.paused && Math.abs(d) > 0.03) el.currentTime = want; el.playbackRate = 1; softPlay(el); }
       else if (Math.abs(d) > 0.15 || el.seeking) { if (!el.seeking) el.currentTime = want; el.playbackRate = 1; }   // 많이 어긋나면 바로 맞추고
       else el.playbackRate = Math.abs(d) < 0.02 ? 1 : clamp(1 - d * 2, 0.92, 1.08);                                // 조금 어긋나면 빠르기를 살짝 바꿔 소리 끊김 없이 따라가요
     } else {
-      if (el && !el.paused) el.pause();
+      if (el) softPause(el);
       if (playing && S.t < a.start && a.start - S.t < 1.5) {   // 곧 나올 소리는 미리 불러서 시작 자리에 세워 둬요 (늦게 시작하지 않게)
         if (!el) { el = aEls[a.id] = new Audio(mediaUrl(a.mediaId)); el.preload = 'auto'; }
-        if (!el.seeking && Math.abs(el.currentTime - a.in) > 0.05) el.currentTime = a.in;
+        if (el.paused && !el.seeking && Math.abs(el.currentTime - a.in) > 0.05) el.currentTime = a.in;
       }
     }
   }

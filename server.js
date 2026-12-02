@@ -487,6 +487,8 @@ function cropRect(c, m) {
   return { x: Math.floor((W0 - w) * pos / 2) * 2, y: Math.floor((H0 - h) / 4) * 2, w, h };
 }
 
+// 소리 조각의 시작·끝을 아주 짧게 줄였다 키워요 (잘린 자리에서 '툭' 소리가 나지 않게)
+const edgeFade = (len) => `afade=t=in:d=0.012,afade=t=out:st=${n(Math.max(0, len - 0.02))}:d=0.02`;
 function enhChain(e) {
   if (!e || !e.on) return '';
   const L = clamp(+e.lvl || 2, 1, 3), f = ['highpass=f=80'];
@@ -636,7 +638,7 @@ function buildExport(b) {
     const ms = Math.max(0, Math.round((+a.start || 0) * 1000));
     const vol = clamp((a.vol === undefined ? 100 : +a.vol) / 100, 0, 4);
     inputs.push('-ss', n(tin), '-t', n(len), '-i', m.file);
-    filt.push(`[${idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS${enhChain(a.enh)},volume=${n(vol)},adelay=${ms}|${ms}[x${ex.length}]`);
+    filt.push(`[${idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS${enhChain(a.enh)},volume=${n(vol)},${edgeFade(len)},adelay=${ms}|${ms}[x${ex.length}]`);
     ex.push(`[x${ex.length}]`);
   });
   const pips = aOnly && format === 'mp4' ? [] : (b.texts || []).filter((t) => t.kind === 'pip' && media[t.mediaId] && media[t.mediaId].hasVideo && (+t.end || 0) > (+t.start || 0));
@@ -645,7 +647,7 @@ function buildExport(b) {
     const idx = inputs.filter((x) => x === '-i').length, tin = Math.max(0, +t.in || 0), len = Math.max(0.05, (+t.end) - (+t.start));
     const ms = Math.max(0, Math.round((+t.start || 0) * 1000)), vol = clamp((t.vol == null ? 100 : +t.vol) / 100, 0, 2);
     inputs.push('-ss', n(tin), '-t', n(len), '-i', m.file);
-    filt.push(`[${idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${n(vol)},adelay=${ms}|${ms}[x${ex.length}]`);
+    filt.push(`[${idx}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${n(vol)},${edgeFade(len)},adelay=${ms}|${ms}[x${ex.length}]`);
     ex.push(`[x${ex.length}]`);
   });
   if (ex.length) {
