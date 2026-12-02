@@ -891,7 +891,7 @@ function splitCmd() {
   layout(); const s = getSel();
   { const x = S.sel && S.sel.type === 't' ? S.texts.find((q) => q.id === S.sel.id) : null;
     if (x) { if (!splitTextAt(x, S.t)) toast('재생 막대를 이 클립 안쪽으로 옮겨 주세요'); return; } }
-  if (s && s.type === 'a' && S.t > s.c.start && S.t < s.c.start + s.c.out - s.c.in) { push(); const r = splitAudio(s.c, S.t); if (r) { S.sel = { type: 'a', id: r.id }; changed(); } return; }
+  if (s && s.type === 'a') { if (!(S.t > s.c.start && S.t < s.c.start + s.c.out - s.c.in)) return toast('재생 막대를 고른 소리 클립 안쪽으로 옮겨 주세요'); push(); const r = splitAudio(s.c, S.t); if (r) { S.sel = { type: 'a', id: r.id }; changed(); } else hist.pop(); return; }
   const c = underPlayhead(); if (!c) return toast('먼저 영상을 가져오세요');
   push(); const r = splitClip(c, S.t);
   if (!r) { hist.pop(); return toast('컷 경계에서는 자를 수 없어요. 재생 막대를 클립 안쪽으로 옮겨 주세요'); }
@@ -916,12 +916,28 @@ function splitAt(type, item, t) {
   const r = type === 'v' ? splitClip(item, t) : splitAudio(item, t);
   if (!r) { hist.pop(); return; } S.t = t; changed();
 }
+// 소리·자막·글자·스티커·효과를 골랐으면 그것만 앞/뒤를 잘라요 (영상 클립을 골랐거나 아무것도 안 골랐을 때만 영상 전체가 같이 잘려요)
+function trimSel(side) {
+  const s = getSel(); if (!s || (s.type !== 'a' && s.type !== 't')) return false;
+  const t = S.t, r2 = (v) => Math.round(v * 100) / 100, x = s.c;
+  if (s.type === 'a') {
+    const e0 = x.start + x.out - x.in;
+    if (!(t > x.start + 0.03 && t < e0 - 0.03)) { toast('재생 막대를 고른 소리 클립 안쪽으로 옮겨 주세요'); return true; }
+    push(); if (side === 'l') { x.in += t - x.start; x.start = t; } else x.out = x.in + (t - x.start);
+  } else {
+    if (!(t > x.start + 0.05 && t < x.end - 0.05)) { toast('재생 막대를 고른 클립 안쪽으로 옮겨 주세요'); return true; }
+    push(); if (side === 'l') { const nt = r2(t); if (x.kind === 'pip') x.in = r2((x.in || 0) + (nt - x.start)); x.start = nt; } else x.end = r2(t);
+  }
+  changed(true); return true;
+}
 function trimLeft() {
+  if (trimSel('l')) return;
   layout(); const c = underPlayhead(); if (!c) return;
   const rel = S.t - c.start; if (rel <= 0.03) return toast('재생 막대를 클립 안쪽으로 옮겨 주세요');
   push(); const a0 = c.start; c.in = c.in + rel * c.speed; S.t = c.start; S.sel = { type: 'v', id: c.id }; rippleRange(a0, a0 + rel); changed();
 }
 function trimRight() {
+  if (trimSel('r')) return;
   layout(); const c = underPlayhead(); if (!c) return;
   const rel = S.t - c.start; if (dur(c) - rel <= 0.03) return toast('재생 막대를 클립 안쪽으로 옮겨 주세요');
   push(); const od = dur(c), a0 = c.start; c.out = c.in + rel * c.speed; S.sel = { type: 'v', id: c.id }; rippleRange(a0 + rel, a0 + od); changed();
