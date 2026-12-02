@@ -4,6 +4,14 @@ for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding='utf-8')
     except Exception: pass
 
+# 윈도우: 프로그램이 튕겨도 "python.exe - 응용 프로그램 오류" 창을 띄우지 않고 조용히 끝나요 (이 python이 여는 하위 프로그램도 같이).
+# 창이 뜨면 사람이 [확인]을 누를 때까지 AI가 멈춰 있고, 다시 시도할 때마다 창이 쌓여요. 실패는 종료 코드로 알 수 있어요.
+if os.name == 'nt':
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)   # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+    except Exception: pass
+
 MEDIA_EXT = ('.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.wmv', '.mts', '.m2ts', '.ts', '.3gp',
              '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wma')
 
