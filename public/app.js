@@ -107,7 +107,7 @@ function toast(msg, action, ms = 3500) {
   if (/서버에 연결할 수 없어요/.test(msg)) { showGone(); msg = '잠시 문제가 생겼어요. 한 번 더 해 주세요'; }   // 정말 끊긴 경우에만 연결 끊김 창이 떠요
   const t = E('div', 'toast'); t.append(E('span', '', esc(msg)));
   if (action) { const b = E('button', '', action.label); b.onclick = () => { action.fn(); t.remove(); }; t.append(b); }
-  $('#toast').append(t); setTimeout(() => t.remove(), action ? 7000 : ms);
+  $('#toast').append(t); setTimeout(() => t.remove(), action ? Math.max(7000, ms) : ms);
 }
 
 /* ============ 요소 ============ */
@@ -2229,15 +2229,32 @@ document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e
     if (z.missing) { if (ld('vtk.toolpage.' + tool, '')) return; sv('vtk.toolpage.' + tool, '1'); window.open(z.url, '_blank', 'noopener'); return; }   // 설치돼 있지 않으면 설치 안내를 한 번만 열어요
     if (z.error) toast(z.error, null, 6000);
   }
+  let opening = false;
   async function openResult(it) {
-    toast('불러오는 중… 영상이 길면 잠시 걸려요', null, 6000);
-    const r = await post('/api/auto/open', { file: it.file });
+    if (opening) return toast('지금 불러오는 중이에요. 조금만 기다려 주세요');   // 여러 번 눌러도 한 번만 불러와요
+    opening = true; const pg = mgProgress(); pg.set('📥 결과 불러오는 중', 0.05);
+    const tk = setInterval(async () => { const st = await fetch('/api/auto/prep').then((x) => x.json()).catch(() => null); if (st && st.total) pg.set(`📥 영상 준비 중 ${Math.min(st.done + 1, st.total)}/${st.total}`, (st.done + 0.5) / st.total); }, 1000);
+    let r; try { r = await post('/api/auto/open', { file: it.file }); } finally { clearInterval(tk); pg.done(); opening = false; }
     if (r.error) return toast(r.error, null, 6000);
     (r.media || []).forEach((m) => { S.media[m.id] = m; });
     closeModal(); curProj = null; r.data.__fitTpl = true; r.data.__job = r.job; S.mgJob = r.job || null; loadProjectData(r.data);   // AI가 만든 결과: 쇼츠 템플릿 가운데 칸에 맞춰 열어요
     if (r.missing && r.missing.length) toast(`폴더에서 ${r.missing.length}개를 찾지 못했어요: ${r.missing.join(', ')}`, null, 9000);
     else if (r.linked && r.linked.length) toast(`이름이 달라도 ${r.linked.length}개를 알아서 이어 붙였어요`, null, 5000);
   }
+  // AI가 결과(.dsp)를 다 만들면 알아서 받아 열어요: [스킬 복사]를 누른 때부터 결과 폴더(ChatGPT는 다운로드 폴더도)를 지켜봐요
+  const WK = 'vtk.autowait.v1'; let wait = null; try { wait = JSON.parse(ld(WK, 'null')); } catch (e) {}
+  const setWait = (w) => { wait = w; sv(WK, JSON.stringify(w)); };
+  const dlgOpen = () => modal.classList.contains('on') && !!modal.querySelector('.auto-dlg');
+  async function checkWait(manual) {
+    if (!wait || opening) return false; if (Date.now() - wait.since > 6 * 3600e3) { setWait(null); return false; }
+    const r = await fetch(`/api/auto/watch?path=${encodeURIComponent(wait.path)}&since=${wait.since}${wait.dl ? '&dl=1' : ''}`).then((x) => x.json()).catch(() => null);
+    if (!r || !r.file) return false; if (r.error) { setWait(null); return false; }
+    setWait(null);
+    if (manual || dlgOpen() || !S.clips.length || S.mgJob === wait.path) { toast('AI가 다 만들었어요. 바로 열어요', null, 4000); openResult({ file: r.file }); }
+    else toast('AI가 다 만들었어요', { label: '열기', fn: () => openResult({ file: r.file }) }, 60000);   // 다른 걸 편집 중이면 바꿔 버리지 않고 물어봐요
+    return true;
+  }
+  setInterval(() => { if (wait && !document.hidden) checkWait(); }, 4000);
   async function show() {
     const info = await fetch('/api/auto/jobs').then((r) => r.json()).catch(() => null);
     if (!info) return toast('서버에 연결할 수 없어요');
@@ -2373,7 +2390,7 @@ document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e
       Object.keys(AI).forEach((k) => { const t = E('button', 'chip' + (ai === k ? ' on' : ''), AI[k].name); t.onclick = () => { if (ai === k) return; ai = k; sv('vtk.autoai.v1', k); if (pane) { if (WEB[k]) openPane(k); else hidePane(); } draw(); }; tabs.append(t); });
       const aside = E('div', 'aiside'), ar = E('div', 'aimain'); ar.append(E('div', 'ahow', esc(AI[ai].how)), E('div', 'abox', esc(AI[ai].prompt))); aside.append(tabs, ar);
       Rt.append(aside);
-      const row = E('div', 'abtns'); const cb = E('button', 'primary', '📋 스킬 복사'); cb.onclick = async () => { await copy(AI[ai].prompt); cb.textContent = '✅ 복사했어요'; setTimeout(() => { cb.textContent = '📋 스킬 복사'; }, 2000); if (WEB[ai]) openPane(ai); else openTool(ai, sel.path); }; row.append(cb);
+      const row = E('div', 'abtns'); const cb = E('button', 'primary', '📋 스킬 복사'); cb.onclick = async () => { await copy(AI[ai].prompt); if (settings.mode !== 'text') { setWait({ path: sel.path, since: Date.now() - 5000, dl: ai === 'gpt' }); post('/api/auto/prewarm', { path: sel.path }); } cb.textContent = '✅ 복사했어요'; setTimeout(() => { cb.textContent = '📋 스킬 복사'; }, 2000); if (WEB[ai]) openPane(ai); else openTool(ai, sel.path); }; row.append(cb);
       { // 🎤 받아 적기: 편집기가 작업 폴더의 영상 말소리를 먼저 글로 받아 적어 "받아적기" 폴더에 둬요 (AI가 그 시각으로 컷·자막을 만들어요)
         const at = sel.path, sm = sttMemo[at], sb = E('button', '', sm ? sm.t : '🎤 받아 적기'); if (sm) sb.disabled = sm.d; const tip0 = '편집기가 이 폴더 영상의 말을 미리 받아 적어 "받아적기" 폴더에 둬요. AI가 이걸로 말 없는 구간을 자르고 자막을 만들어요 (ChatGPT는 이 파일도 첨부)'; sb.title = sm && sm.r ? '누르면 멈춰요' : tip0; if (sm && sm.r) sb.dataset.run = '1';
         let polling = false;
@@ -2413,7 +2430,7 @@ document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e
       // 스킬은 편집기가 작업 폴더에 늘 자동으로 넣어 둬요 (따로 보여 주지 않아요)
       // 결과
       Rt.append(E('div', 'asub', '완성된 결과 (눌러서 열기)'));
-      { const ib = E('button', 'primary aimp', '📥 받은 결과(.dsp) 가져오기'); const fi = E('input'); fi.type = 'file'; fi.accept = '.dsp,.json,.txt'; fi.hidden = true; ib.onclick = async () => { const r = await post('/api/auto/pickfile', { path: sel.path, from: ai === 'gpt' ? 'downloads' : '' }); if (r.unsupported) return fi.click(); if (r.canceled) return; if (r.error) return toast(r.error, null, 6000); openResult({ file: r.file }); }; ib.title = 'ChatGPT 등에서 내려받은 .dsp 파일을 고르면 이 작업에 넣고 바로 열어요';
+      { const ib = E('button', 'primary aimp', '📥 받은 결과(.dsp) 가져오기'); const fi = E('input'); fi.type = 'file'; fi.accept = '.dsp,.json,.txt'; fi.hidden = true; ib.onclick = async () => { if (await checkWait(true)) return; const r = await post('/api/auto/pickfile', { path: sel.path, from: ai === 'gpt' ? 'downloads' : '' }); if (r.unsupported) return fi.click(); if (r.canceled) return; if (r.error) return toast(r.error, null, 6000); openResult({ file: r.file }); }; ib.title = 'ChatGPT 등에서 내려받은 .dsp 파일을 고르면 이 작업에 넣고 바로 열어요';
         fi.onchange = async () => { const f = fi.files[0]; if (!f) return; const txt = await f.text(); const r = await fetch('/api/auto/import?path=' + encodeURIComponent(sel.path) + '&name=' + encodeURIComponent(f.name), { method: 'POST', body: txt }).then((x) => x.json()).catch(() => ({ error: '서버에 연결할 수 없어요' })); if (r.error) return toast(r.error, null, 7000); openResult({ file: r.file }); };
         Rt.append(ib, fi); }
       const rl = E('div', 'ajobs res'); Rt.append(rl);

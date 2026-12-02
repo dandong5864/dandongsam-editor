@@ -240,11 +240,43 @@ async function ingest(id, name, file, ext) {
   }
   if (needsProxy(info, ext)) {
     const px = path.join(DIRS.cache, id + (info.hasVideo ? '.proxy.mp4' : '.proxy.mp3'));
-    const args = info.hasVideo ? proxyArgs(file, info, px) : ['-y', '-i', file, '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', px];
-    await run(FFMPEG, args);
+    let done = false;
+    if (info.hasVideo && info.vcodec === 'h264' && ['yuv420p', 'yuvj420p'].includes(info.pix) && !(info.sar && Math.abs(info.sar - 1) > 0.01)) {   // 화면 녹화(.mkv)처럼 그릇만 다르면 다시 굽지 않고 옮겨 담기만 해요 (몇 분 → 몇 초)
+      try { await run(FFMPEG, ['-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', info.acodec === 'aac' ? 'copy' : 'aac', '-b:a', '160k', '-movflags', '+faststart', px]); done = true; } catch (e) { try { fs.unlinkSync(px); } catch (e2) {} }
+    }
+    if (!done) await run(FFMPEG, info.hasVideo ? proxyArgs(file, info, px) : ['-y', '-i', file, '-vn', '-c:a', 'libmp3lame', '-b:a', '160k', px]);
     m.preview = px;
+    if (done && isHeavy(m)) makeLite(id, px, info);
   } else if (isHeavy(m)) makeLite(id, file, info);
   return m;
+}
+// ---- AI 작업 폴더의 영상은 복사하지 않고 그 자리에서 바로 써요 (큰 영상을 통째로 복사하느라 오래 걸리고 디스크가 차던 것) ----
+const prepRun = new Map();   // 같은 파일을 두 번 누르거나 미리 준비 중일 때 또 만들지 않게
+const prepState = { total: 0, done: 0, name: '' };
+function linkIngest(src) {
+  src = path.resolve(src); const key = src.normalize('NFC').toLowerCase();
+  if (prepRun.has(key)) return prepRun.get(key);
+  const pr = (async () => {
+    const st = fs.statSync(src), name = path.basename(src), ext = path.extname(src).toLowerCase();
+    const same = Object.values(media).find((m) => !m.mg && m.src && path.resolve(m.src).normalize('NFC').toLowerCase() === key && m.size === st.size && fs.existsSync(m.file))
+      || Object.values(media).find((m) => !m.mg && !m.isImage && String(m.name).normalize('NFC') === name.normalize('NFC') && m.size === st.size && fs.existsSync(m.file));   // 전에 가져온 같은 파일(이름·크기 같음)이 있으면 그대로 써요
+    if (same) return same;
+    prepState.total++; prepState.name = name;
+    const id = crypto.randomBytes(6).toString('hex');
+    try {
+      let m;
+      if (IMG_EXT.includes(ext)) { const dest = path.join(DIRS.media, id + ext); fs.copyFileSync(src, dest); try { m = await ingest(id, name, dest, ext); } catch (e) { try { fs.unlinkSync(dest); } catch (e2) {} throw e; } }   // 사진은 작고, 바꾸는 중에 지워져서 복사해요
+      else { m = await ingest(id, name, src, ext); m.ext = true; }
+      m.src = src; media[id] = m; saveDB(); return m;
+    } finally { prepState.done++; if (prepState.done >= prepState.total) { prepState.total = prepState.done = 0; prepState.name = ''; } }
+  })();
+  prepRun.set(key, pr); pr.catch(() => {}).then(() => prepRun.delete(key));
+  return pr;
+}
+let prepQ = Promise.resolve();
+function prewarmJob(dir) {   // AI에게 맡기는 동안 작업 폴더 영상을 미리 준비해 둬요 → 다 되면 바로 열려요
+  let l = []; try { l = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && MED_RE.test(e.name)).map((e) => path.join(dir, e.name)); } catch (e) { return 0; }
+  l = l.slice(0, 30); l.forEach((f) => { prepQ = prepQ.then(() => linkIngest(f)).catch(() => {}); }); return l.length;
 }
 async function handleRecord(req, res, q) {
   const name = (path.basename(q.get('name') || '녹음') || '녹음').replace(/\.[^.]*$/, '') + '.m4a';
@@ -1595,7 +1627,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE' && (m = /^\/api\/media\/(\w+)$/.exec(p))) {
       const it = media[m[1]];
       if (it) {
-        [it.file, it.thumb, it.preview, it.lite, path.join(DIRS.cache, it.id + '.peaks.json'), alphaPathOf(it.id)].forEach((f) => { try { f && fs.unlinkSync(f); } catch (e) {} });
+        [it.ext ? null : it.file, it.thumb, it.preview, it.lite, path.join(DIRS.cache, it.id + '.peaks.json'), alphaPathOf(it.id)].forEach((f) => { try { f && fs.unlinkSync(f); } catch (e) {} });
         delete media[m[1]]; saveDB();
       }
       return json(res, 200, { ok: true });
@@ -1653,6 +1685,25 @@ const server = http.createServer(async (req, res) => {
       if (path.dirname(dest) !== path.resolve(R) || !/\.dsp$/i.test(dest)) { const nm = (path.basename(f).replace(/\.(dsp|json|txt)$/i, '').replace(/[\\/:*?"<>|]/g, '') || '결과') + '.dsp'; dest = path.join(R, nm); fs.writeFileSync(dest, JSON.stringify(j), 'utf8'); }
       return json(res, 200, { file: dest });
     }
+    if (req.method === 'POST' && p === '/api/auto/prewarm') {
+      const b = await readBody(req); const dir = path.resolve(String(b.path || '')); if (!autoAllowed(dir) || !fs.existsSync(dir)) return json(res, 400, { error: '작업 폴더를 찾을 수 없어요' });
+      return json(res, 200, { n: prewarmJob(dir) });
+    }
+    if (req.method === 'GET' && p === '/api/auto/prep') return json(res, 200, prepState);
+    if (req.method === 'GET' && p === '/api/auto/watch') {   // AI가 새 결과(.dsp)를 다 만들었는지 (다 쓴 뒤 2초 지나고, 읽을 수 있을 때만)
+      const dir = path.resolve(String(u.searchParams.get('path') || '')); if (!autoAllowed(dir) || !fs.existsSync(dir)) return json(res, 400, { error: '작업 폴더를 찾을 수 없어요' });
+      const since = +u.searchParams.get('since') || 0, now = Date.now(), R = path.join(dir, '결과'), cand = [];
+      const scan = (d, re) => { try { fs.readdirSync(d, { withFileTypes: true }).forEach((e) => { if (e.isFile() && re.test(e.name)) { const f = path.join(d, e.name); try { const st = fs.statSync(f); if (st.mtimeMs > since && now - st.mtimeMs > 2000 && st.size > 20 && st.size < 2e7) cand.push({ f, t: st.mtimeMs }); } catch (x) {} } }); } catch (x) {} };
+      scan(R, /\.dsp$/i); scan(dir, /\.dsp$/i); if (u.searchParams.get('dl')) { const DL = findDownloadsCached(); if (path.resolve(DL) !== dir) scan(DL, /\.dsp$/i); }
+      cand.sort((a, b) => b.t - a.t);
+      for (const c of cand) {
+        let j; try { j = parseDsp(fs.readFileSync(c.f, 'utf8')); } catch (e) { continue; } if (!j || typeof j !== 'object') continue;
+        let dest = path.resolve(c.f);
+        if (!inside(dest, dir)) { dest = path.join(R, (path.basename(c.f).replace(/\.dsp$/i, '').replace(/[\\/:*?"<>|]/g, '') || '결과') + '.dsp'); try { fs.mkdirSync(R, { recursive: true }); fs.writeFileSync(dest, JSON.stringify(j), 'utf8'); } catch (e) { continue; } }   // 다운로드에 받은 건 작업의 결과 폴더로 옮겨 담아요
+        return json(res, 200, { file: dest, t: c.t });
+      }
+      return json(res, 200, { file: null });
+    }
     if (req.method === 'GET' && p === '/api/auto/stt') {   // 받아 적기 상태 (작업 폴더 기준)
       const dir = path.resolve(String(u.searchParams.get('path') || '')); if (!autoAllowed(dir) || !fs.existsSync(dir)) return json(res, 400, { error: '작업 폴더를 찾을 수 없어요' });
       const files = autoSttTargets(dir), done = files.filter(autoSttDone).length, J = stt.job;
@@ -1700,14 +1751,14 @@ const server = http.createServer(async (req, res) => {
       if (!j || typeof j !== 'object') return json(res, 400, { error: '편집 파일을 읽을 수 없어요' });
       const data = tidyAiDsp(j.data && typeof j.data === 'object' ? j.data : j); const names = new Set(); { let mm = data.media || {}; (Array.isArray(mm) ? mm : Object.values(mm)).forEach((m) => { const nm = typeof m === 'string' ? m : (m && (m.name || m.file)); if (nm) names.add(String(nm)); }); (data.clips || []).concat(data.audio || []).forEach((c) => { const nm = c && (c.name || c.file); if (nm) names.add(String(nm)); }); }
       const added = [], missing = [], linked = []; const jobDir = path.basename(path.dirname(f)) === '결과' ? path.dirname(path.dirname(f)) : path.dirname(f);
-      const todo = [...names].filter((nm) => { const N = nm.normalize('NFC'); if (Object.values(media).find((m) => String(m.name).normalize('NFC') === N)) return false;
-        const al = Object.values(media).find((m) => (m.alias || []).some((x) => String(x).normalize('NFC') === N)); if (al) { linked.push({ from: nm, to: al.name }); return false; } return true; });
-      const found = matchFiles(jobDir, todo, linked);
-      for (const nm of todo) {
-        const src = found.get(nm); if (!src) { missing.push(nm); continue; }
-        const ext = path.extname(src).toLowerCase(); const id = crypto.randomBytes(6).toString('hex'), dest = path.join(DIRS.media, id + ext);
-        try { fs.copyFileSync(src, dest); const m = await ingest(id, path.basename(src), dest, ext); if (path.basename(src).normalize('NFC') !== nm.normalize('NFC')) m.alias = [nm]; media[id] = m; saveDB(); added.push(pub(m)); } catch (e) { try { fs.unlinkSync(dest); } catch (e2) {} missing.push(nm); }
-      }
+      const N0 = (x) => String(x).normalize('NFC'), known = (nm) => Object.values(media).some((m) => N0(m.name) === N0(nm) || (m.alias || []).some((x) => N0(x) === N0(nm)));
+      const inJob = listMedia(jobDir), found = new Map(), todo = [];
+      for (const nm of names) { if (!known(nm)) { todo.push(nm); continue; }   // 전에 가져온 이름이어도 작업 폴더에 같은 이름이 있으면 그 파일을 써요 (다른 작업의 같은 이름과 헷갈리지 않게)
+        const src = inJob.find((x) => N0(path.basename(x)).toLowerCase() === N0(nm).toLowerCase()); if (src) { found.set(nm, src); continue; }
+        const al = Object.values(media).find((m) => N0(m.name) !== N0(nm) && (m.alias || []).some((x) => N0(x) === N0(nm))); if (al && !Object.values(media).some((m) => N0(m.name) === N0(nm))) linked.push({ from: nm, to: al.name }); }
+      matchFiles(jobDir, todo, linked).forEach((src, nm) => found.set(nm, src)); todo.forEach((nm) => { if (!found.has(nm)) missing.push(nm); });
+      const got = await Promise.all([...found].map(([nm, src]) => linkIngest(src).then((m) => ({ nm, m })).catch(() => ({ nm, m: null }))));   // 여러 개를 한꺼번에 준비하고, 미리 준비한 건 바로 써요
+      for (const { nm, m } of got) { if (!m) { missing.push(nm); continue; } if (N0(m.name) !== N0(nm) && !(m.alias || []).includes(nm)) { m.alias = [...new Set([...(m.alias || []), nm])]; saveDB(); } added.push(pub(m)); }
       try {   // 가로(16:9) 작업에서 세로 영상은 설정대로 90° 돌려 가로 화면에 맞춰요 (AI가 빠뜨려도 편집기가 챙겨요)
         let por = 'rot90'; try { const sj = JSON.parse(fs.readFileSync(path.join(jobDir, '편집설정.json'), 'utf8').replace(/^\uFEFF/, '')); if (sj.portrait) por = sj.portrait; } catch (e) {}
         if (data.canvas === '16:9' && por !== 'keep' && data.media && !Array.isArray(data.media)) {
