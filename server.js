@@ -273,6 +273,44 @@ function linkIngest(src) {
   prepRun.set(key, pr); pr.catch(() => {}).then(() => prepRun.delete(key));
   return pr;
 }
+// ---- 같은 영상이 여러 번 복사돼 쌓인 것 정리 (예전 버전이 열 때마다 복사했어요) ----
+// 편집기 폴더(media) 안의 사본만 다뤄요. 작업 폴더의 원본(m.ext)과 모션그래픽은 건드리지 않아요. 한 개는 꼭 남기고, 저장한 동영상·백업이 가리키는 번호도 남긴 것으로 바꿔요.
+const TRASH_FILE = () => path.join(WS, 'trash-pending.json');
+function dupeGroups() {
+  const g = new Map();
+  for (const m of Object.values(media)) {
+    if (!m || m.mg || m.ext || m.color || !m.file || !inside(m.file, DIRS.media) || !fs.existsSync(m.file)) continue;
+    const k = [String(m.name).normalize('NFC'), m.size, Math.round((+m.duration || 0) * 10)].join('|'); if (!g.has(k)) g.set(k, []); g.get(k).push(m);
+  }
+  return [...g.values()].filter((l) => l.length > 1).map((l) => { const keep = l.find((m) => (m.lite && fs.existsSync(m.lite)) || (m.preview && fs.existsSync(m.preview))) || l[0]; return { keep, drop: l.filter((m) => m !== keep) }; });
+}
+function dupeInfo() { const gs = dupeGroups(); let bytes = 0, count = 0; gs.forEach((x) => x.drop.forEach((m) => { count++; try { bytes += fs.statSync(m.file).size; } catch (e) {} })); return { count, bytes }; }
+function rmLater(files) {   // 윈도우에서 재생 중이라 못 지운 파일은 다음에 켤 때 지워요
+  const left = files.filter((f) => { try { fs.unlinkSync(f); return false; } catch (e) { return e.code !== 'ENOENT'; } });
+  let old = []; try { old = JSON.parse(fs.readFileSync(TRASH_FILE(), 'utf8')); } catch (e) {}
+  const all = [...new Set([...old, ...left])].filter((f) => inside(f, DIRS.media) || inside(f, DIRS.cache));
+  try { if (all.length) fs.writeFileSync(TRASH_FILE(), JSON.stringify(all)); else fs.unlinkSync(TRASH_FILE()); } catch (e) {}
+  return left.length;
+}
+setTimeout(() => { try { const l = JSON.parse(fs.readFileSync(TRASH_FILE(), 'utf8')); const used = new Set(Object.values(media).flatMap((m) => [m.file, m.thumb, m.preview, m.lite].filter(Boolean).map((f) => path.resolve(f)))); rmLater(l.filter((f) => !used.has(path.resolve(f)))); } catch (e) {} }, 3000);
+function dedupeMedia() {
+  if (prepRun.size) return { error: '영상을 준비하는 중이에요. 잠시 뒤에 다시 해 주세요' };
+  const gs = dupeGroups(), map = {}; gs.forEach((x) => x.drop.forEach((m) => { map[m.id] = x.keep.id; }));
+  if (!Object.keys(map).length) return { count: 0, bytes: 0 };
+  const re = new RegExp('"(' + Object.keys(map).join('|') + ')"', 'g');
+  const fix = (f) => { let t; try { t = fs.readFileSync(f, 'utf8'); } catch (e) { return; } if (!re.test(t)) return; re.lastIndex = 0; const n = t.replace(re, (_, id) => '"' + map[id] + '"'); try { JSON.parse(n); writeSafe(f, n); } catch (e) {} };
+  const walk = (d, depth) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; } es.forEach((e) => { const f = path.join(d, e.name); if (e.isDirectory() && depth < 2) walk(f, depth + 1); else if (e.isFile() && /\.json$/i.test(e.name)) fix(f); }); };
+  walk(PROJ_DIR, 0); walk(BAK_DIR, 0); fix(AUTO_FILE);   // 저장한 동영상·백업·지금 작업이 남긴 사본을 가리키게
+  let bytes = 0; const files = [];
+  gs.forEach((x) => x.drop.forEach((m) => {
+    try { bytes += fs.statSync(m.file).size; } catch (e) {}
+    x.keep.alias = [...new Set([...(x.keep.alias || []), ...(m.alias || [])])]; if (!x.keep.src && m.src) x.keep.src = m.src;
+    files.push(m.file, m.thumb, m.preview, m.lite, path.join(DIRS.cache, m.id + '.peaks.json'), alphaPathOf(m.id)); delete media[m.id];
+  }));
+  saveDB(); const keepFiles = new Set(Object.values(media).flatMap((m) => [m.file, m.thumb, m.preview, m.lite].filter(Boolean).map((f) => path.resolve(f))));
+  const later = rmLater(files.filter((f) => f && !keepFiles.has(path.resolve(f)) && (inside(f, DIRS.media) || inside(f, DIRS.cache))));
+  return { count: Object.keys(map).length, bytes, later, map };
+}
 let prepQ = Promise.resolve();
 function prewarmJob(dir) {   // AI에게 맡기는 동안 작업 폴더 영상을 미리 준비해 둬요 → 다 되면 바로 열려요
   let l = []; try { l = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && MED_RE.test(e.name)).map((e) => path.join(dir, e.name)); } catch (e) { return 0; }
@@ -1690,6 +1728,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { n: prewarmJob(dir) });
     }
     if (req.method === 'GET' && p === '/api/auto/prep') return json(res, 200, prepState);
+    if (req.method === 'GET' && p === '/api/media/dupes') return json(res, 200, dupeInfo());
+    if (req.method === 'POST' && p === '/api/media/dedupe') return json(res, 200, dedupeMedia());
     if (req.method === 'GET' && p === '/api/auto/watch') {   // AI가 새 결과(.dsp)를 다 만들었는지 (다 쓴 뒤 2초 지나고, 읽을 수 있을 때만)
       const dir = path.resolve(String(u.searchParams.get('path') || '')); if (!autoAllowed(dir) || !fs.existsSync(dir)) return json(res, 400, { error: '작업 폴더를 찾을 수 없어요' });
       const since = +u.searchParams.get('since') || 0, now = Date.now(), R = path.join(dir, '결과'), cand = [];

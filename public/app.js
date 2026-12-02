@@ -1965,6 +1965,22 @@ setInterval(async () => {
   } catch (e) {}
 }, 8000);
 
+/* 예전 버전이 같은 영상을 여러 번 복사해 둔 것: 켤 때 한 번 물어보고 하나만 남겨요 (작업 폴더의 원본은 그대로) */
+setTimeout(async () => {
+  const DK = 'vtk.dupeask.v1'; let last = 0; try { last = +localStorage.getItem(DK) || 0; } catch (e) {}
+  if (Date.now() - last < 14 * 864e5) return;
+  const d = await fetch('/api/media/dupes').then((r) => r.json()).catch(() => null); if (!d || !d.count || d.bytes < 5e8) return;
+  try { localStorage.setItem(DK, String(Date.now())); } catch (e) {}
+  const gb = (d.bytes / 1e9).toFixed(1);
+  if (!(await ask(`같은 영상 사본이 ${gb}GB 쌓여 있어요.\n하나만 남기고 정리할까요?\n(작업 폴더의 원본 영상과 만든 동영상은 그대로예요)`, { ok: '정리하기' }))) return;
+  const r = await fetch('/api/media/dedupe', { method: 'POST' }).then((x) => x.json()).catch(() => ({ error: '서버에 연결할 수 없어요' }));
+  if (r.error) return toast(r.error, null, 6000);
+  const mp = r.map || {}; [...S.clips, ...S.audio, ...S.texts].forEach((c) => { if (c && mp[c.mediaId]) c.mediaId = mp[c.mediaId]; });
+  const ids = Object.keys(mp); if (ids.length) { const re = new RegExp('"(' + ids.join('|') + ')"', 'g'); [hist, redoSt].forEach((h) => h.forEach((x, i) => { h[i] = x.replace(re, (_, id) => '"' + mp[id] + '"'); })); }   // 되돌리기 기록도 남긴 것을 가리키게
+  Object.keys(mp).forEach((id) => { delete S.media[id]; }); if (Object.keys(mp).length) { changed(); buildLeft(); }
+  toast(`${r.bytes >= 1e9 ? (r.bytes / 1e9).toFixed(1) + 'GB' : Math.max(1, Math.round(r.bytes / 1e6)) + 'MB'}를 비웠어요`, null, 6000);
+}, 4000);
+
 /* ============ 시작 ============ */
 (async () => {
   try { (await fetch('/api/media').then((r) => r.json())).forEach((m) => { S.media[m.id] = m; }); } catch (e) { toast('서버에 연결할 수 없어요'); }
